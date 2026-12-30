@@ -39,6 +39,18 @@ public class MainActivity extends Activity {
     private boolean night, inSura;
     private MediaPlayer player;
     private SeekBar seek;
+    private static final String[] DHIKR = {
+        "اللهم صلِّ وسلِّم على نبينا محمد", "سبحان الله", "الحمد لله", "لا إله إلا الله", "الله أكبر",
+        "أستغفر الله", "سبحان الله وبحمده", "سبحان الله العظيم", "لا حول ولا قوة إلا بالله" };
+    private int dhikrIndex;
+    private TextView reminder;
+    private final Runnable rotate = new Runnable() {
+        public void run() {
+            dhikrIndex = (dhikrIndex + 1) % DHIKR.length;
+            reminder.setText(DHIKR[dhikrIndex]);
+            handler.postDelayed(this, 15000);
+        }
+    };
     private boolean repeat;
     private int sleepMinutes;
     private final Runnable sleepStop = () -> {
@@ -145,6 +157,7 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout screen() {
+        handler.removeCallbacks(rotate);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(bg());
@@ -190,6 +203,7 @@ public class MainActivity extends Activity {
     private void showHome() {
         inSura = false;
         stopAudio();
+        handler.removeCallbacks(rotate);
         handler.removeCallbacks(sleepStop);
         sleepMinutes = 0;
         repeat = false;
@@ -205,6 +219,11 @@ public class MainActivity extends Activity {
         final int ms = prefs.getInt("markSura", 0), ma = prefs.getInt("markAya", 0);
         if (ms > 0) root.addView(pill("متابعة القراءة: " + NAMES[ms - 1] + " آية " + ma,
                 GREEN, Color.WHITE, v -> showSura(ms, ma)), margins(-1, -2, 0));
+
+        reminder = pill(DHIKR[dhikrIndex], card(), fg(), v -> showDhikr());
+        root.addView(reminder, margins(-1, -2, 0));
+        handler.postDelayed(rotate, 15000);
+        root.addView(pill("الأذكار والتسبيح", GREEN, Color.WHITE, v -> showDhikr()), margins(-1, -2, 0));
 
         LinearLayout tools = row();
         tools.addView(pill("خطة الختمة", GOLD, Color.BLACK, v -> showKhatma()), margins(0, -2, 1));
@@ -393,6 +412,28 @@ public class MainActivity extends Activity {
         return root;
     }
 
+    private void showDhikr() {
+        LinearLayout root = page("الأذكار والتسبيح");
+        root.addView(text("اضغط على الذكر للعدّ، ومطولاً لتصفير العداد.", 14, Color.GRAY));
+        final List<String> rows = new ArrayList<>();
+        for (int i = 0; i < DHIKR.length; i++) rows.add(DHIKR[i] + "\n" + prefs.getInt("dhikr" + i, 0));
+        ListView list = list(root);
+        final ArrayAdapter<String> items = adapter(rows, 22);
+        list.setAdapter(items);
+        list.setOnItemClickListener((p, v, pos, id) -> {
+            int n = prefs.getInt("dhikr" + pos, 0) + 1;
+            prefs.edit().putInt("dhikr" + pos, n).apply();
+            rows.set(pos, DHIKR[pos] + "\n" + n);
+            items.notifyDataSetChanged();
+        });
+        list.setOnItemLongClickListener((p, v, pos, id) -> {
+            prefs.edit().remove("dhikr" + pos).apply();
+            rows.set(pos, DHIKR[pos] + "\n0");
+            items.notifyDataSetChanged();
+            return true;
+        });
+    }
+
     private void showReview() {
         LinearLayout root = page("المراجعة");
         final List<Integer> suras = memorized();
@@ -520,6 +561,7 @@ public class MainActivity extends Activity {
     @Override protected void onDestroy() {
         stopAudio();
         handler.removeCallbacks(sleepStop);
+        handler.removeCallbacks(rotate);
         super.onDestroy();
     }
 }
