@@ -6,7 +6,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check Quran text
-        run: test -f app/src/main/assets/quran.txt
+        run: |
+          mkdir -p app/src/main/assets
+          if [ -f quran.txt ]; then cp quran.txt app/src/main/assets/; fi
+          test -f app/src/main/assets/quran.txt
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
