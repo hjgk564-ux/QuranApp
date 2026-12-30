@@ -1,6 +1,18 @@
 package com.example.quran;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.hardware.GeomagneticField;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.view.WindowManager;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
@@ -39,7 +51,18 @@ public class MainActivity extends Activity {
     private boolean night, inSura;
     private MediaPlayer player;
     private SeekBar seek;
-    private static final String[] DHIKR = {
+    private SensorManager sensors;
+    private SensorEventListener compass;
+    private boolean qiblaOpen;
+    private static final int[][] JUZ = {
+        {1,1},{2,142},{2,253},{3,93},{4,24},{4,148},{5,82},{6,111},{7,88},{8,41},{9,93},{11,6},{12,53},{15,1},{17,1},
+        {18,75},{21,1},{23,1},{25,21},{27,56},{29,46},{33,31},{36,28},{39,32},{41,47},{46,1},{51,31},{58,1},{67,1},{78,1}};
+    private static final String[] CITIES = { "القاهرة", "الإسكندرية", "المنصورة", "طنطا", "الزقازيق", "بورسعيد",
+        "الإسماعيلية", "السويس", "الفيوم", "المنيا", "أسيوط", "سوهاج", "الأقصر", "أسوان", "الغردقة", "مرسى مطروح" };
+    private static final double[][] COORDS = { {30.044,31.236}, {31.200,29.919}, {31.041,31.380}, {30.787,31.000},
+        {30.587,31.502}, {31.265,32.302}, {30.604,32.272}, {29.967,32.549}, {29.309,30.842}, {28.110,30.750},
+        {27.181,31.184}, {26.557,31.695}, {25.687,32.640}, {24.089,32.900}, {27.258,33.812}, {31.354,27.237} };
+    static final String[] DHIKR = {
         "اللهم صلِّ وسلِّم على نبينا محمد", "سبحان الله", "الحمد لله", "لا إله إلا الله", "الله أكبر",
         "أستغفر الله", "سبحان الله وبحمده", "سبحان الله العظيم", "لا حول ولا قوة إلا بالله" };
     private int dhikrIndex;
@@ -157,12 +180,24 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout screen() {
+        stopCompass();
+        qiblaOpen = false;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         handler.removeCallbacks(rotate);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(bg());
         getWindow().setStatusBarColor(GREEN);
-        setContentView(root);
+        // الإمضاء ثابت أسفل كل شاشة
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(bg());
+        page.addView(root, new LinearLayout.LayoutParams(-1, 0, 1));
+        TextView sign = text("خالد عمر  •  Khaled Omar", 12, Color.WHITE);
+        sign.setGravity(Gravity.CENTER);
+        sign.setBackgroundColor(GREEN);
+        page.addView(sign, new LinearLayout.LayoutParams(-1, -2));
+        setContentView(page);
         return root;
     }
 
@@ -216,19 +251,26 @@ public class MainActivity extends Activity {
             showHome();
         }), new LinearLayout.LayoutParams(dp(84), -2));
 
+        final int ls = prefs.getInt("lastSura", 0), la = prefs.getInt("lastAya", 1);
+        if (ls > 0) root.addView(pill("متابعة القراءة: " + NAMES[ls - 1] + " آية " + la,
+                GREEN, Color.WHITE, v -> showSura(ls, la)), margins(-1, -2, 0));
         final int ms = prefs.getInt("markSura", 0), ma = prefs.getInt("markAya", 0);
-        if (ms > 0) root.addView(pill("متابعة القراءة: " + NAMES[ms - 1] + " آية " + ma,
+        if (ms > 0) root.addView(pill("العلامة: " + NAMES[ms - 1] + " آية " + ma,
                 GREEN, Color.WHITE, v -> showSura(ms, ma)), margins(-1, -2, 0));
 
         reminder = pill(DHIKR[dhikrIndex], card(), fg(), v -> showDhikr());
         root.addView(reminder, margins(-1, -2, 0));
         handler.postDelayed(rotate, 15000);
-        root.addView(pill("الأذكار والتسبيح", GREEN, Color.WHITE, v -> showDhikr()), margins(-1, -2, 0));
-
-        LinearLayout tools = row();
-        tools.addView(pill("خطة الختمة", GOLD, Color.BLACK, v -> showKhatma()), margins(0, -2, 1));
-        tools.addView(pill("المراجعة", GOLD, Color.BLACK, v -> showReview()), margins(0, -2, 1));
-        root.addView(tools);
+        LinearLayout first = row();
+        tile(first, "الأجزاء", v -> showJuz());
+        tile(first, "الأذكار", v -> showDhikr());
+        tile(first, "الصلاة", v -> showPrayer());
+        root.addView(first);
+        LinearLayout second = row();
+        tile(second, "القبلة", v -> showQibla());
+        tile(second, "الختمة", v -> showKhatma());
+        tile(second, "المراجعة", v -> showReview());
+        root.addView(second);
 
         final List<Integer> due = memorized();
         if (!due.isEmpty()) {
@@ -288,7 +330,7 @@ public class MainActivity extends Activity {
         LinearLayout h = header(root, "سورة " + NAMES[sura - 1]);
         h.addView(pill("رجوع", GOLD, Color.BLACK, v -> showHome()), new LinearLayout.LayoutParams(dp(84), -2));
 
-        TextView hint = text("اضغط مطولاً على آية لحفظ العلامة", 13, Color.GRAY);
+        TextView hint = text("اضغط مطولاً على آية: علامة، نسخ، مشاركة، تفسير", 13, Color.GRAY);
         hint.setGravity(Gravity.CENTER);
         root.addView(hint);
 
@@ -305,7 +347,9 @@ public class MainActivity extends Activity {
         LinearLayout tools = row();
         root.addView(tools);
         ListView list = list(root);
-        final ArrayAdapter<String> items = adapter(rows, 24);
+        final int size = prefs.getInt("font", 24);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        final ArrayAdapter<String> items = adapter(rows, size);
         list.setAdapter(items);
 
         final TextView testButton = pill(test ? "إظهار الكل" : "وضع التسميع", GOLD, Color.BLACK, null);
@@ -316,6 +360,11 @@ public class MainActivity extends Activity {
             items.notifyDataSetChanged();
         });
         tools.addView(testButton, margins(0, -2, 1));
+        final int step = 3;
+        tools.addView(pill("أ+", card(), fg(), v -> resize(sura, list, Math.min(42, size + step))),
+                new LinearLayout.LayoutParams(dp(48), -2));
+        tools.addView(pill("أ-", card(), fg(), v -> resize(sura, list, Math.max(18, size - step))),
+                new LinearLayout.LayoutParams(dp(48), -2));
 
         final boolean known = prefs.getLong("rev" + sura, 0) > 0;
         final TextView saved = pill(known ? "راجعتها اليوم" : "حفظتها", card(), fg(), null);
@@ -333,9 +382,15 @@ public class MainActivity extends Activity {
             }
         });
         list.setSelection(aya - 1);
+        list.setOnScrollListener(new AbsListView.OnScrollListener() {
+            public void onScrollStateChanged(AbsListView view, int state) {
+                if (state == 0) savePlace(sura, view.getFirstVisiblePosition() + 1);
+            }
+            public void onScroll(AbsListView view, int a, int b, int c) {}
+        });
+        savePlace(sura, aya);
         list.setOnItemLongClickListener((p, v, pos, id) -> {
-            prefs.edit().putInt("markSura", sura).putInt("markAya", pos + 1).apply();
-            toast("تم حفظ العلامة");
+            ayaMenu(sura, pos + 1);
             return true;
         });
 
@@ -412,8 +467,193 @@ public class MainActivity extends Activity {
         return root;
     }
 
+    private String remindLabel() {
+        int hours = prefs.getInt("remind", 0);
+        if (hours == 0) return "إشعار الأذكار: متوقف";
+        return "إشعار الأذكار: " + (hours == 1 ? "كل ساعة" : "كل " + hours + " ساعات");
+    }
+
+    private void tile(LinearLayout line, String label, View.OnClickListener l) {
+        line.addView(pill(label, GOLD, Color.BLACK, l), margins(0, -2, 1));
+    }
+
+    private void savePlace(int sura, int aya) {
+        prefs.edit().putInt("lastSura", sura).putInt("lastAya", aya).apply();
+    }
+
+    private void resize(int sura, ListView list, int size) {
+        int at = list.getFirstVisiblePosition() + 1;
+        prefs.edit().putInt("font", size).apply();
+        showSura(sura, at);
+    }
+
+    private void ayaMenu(int sura, int aya) {
+        String text = "";
+        for (Aya a : all) if (a.sura == sura && a.num == aya) text = a.text;
+        final String full = text + " ﴿" + NAMES[sura - 1] + ": " + aya + "﴾";
+        String[] choices = { "حفظ علامة", "نسخ الآية", "مشاركة الآية", "التفسير الميسر" };
+        new AlertDialog.Builder(this).setItems(choices, (d, which) -> {
+            if (which == 0) {
+                prefs.edit().putInt("markSura", sura).putInt("markAya", aya).apply();
+                toast("تم حفظ العلامة");
+            } else if (which == 1) {
+                ClipboardManager clip = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                clip.setPrimaryClip(ClipData.newPlainText("آية", full));
+                toast("تم النسخ");
+            } else if (which == 2) {
+                Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, full);
+                startActivity(Intent.createChooser(send, "مشاركة"));
+            } else showTafsir(sura, aya);
+        }).show();
+    }
+
+    private void showTafsir(int sura, int aya) {
+        String found = null, start = sura + "|" + aya + "|";
+        for (String line : lines("tafsir.txt"))
+            if (line.startsWith(start)) found = line.substring(start.length());
+        new AlertDialog.Builder(this)
+                .setMessage(found != null ? found : "ملف التفسير غير مضاف. راجع ملف README.")
+                .setPositiveButton("إغلاق", null).show();
+    }
+
+    private List<String> lines(String asset) {
+        List<String> out = new ArrayList<>();
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                getAssets().open(asset), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) out.add(line.replace("\uFEFF", "").trim());
+        } catch (IOException e) {
+            out.clear();
+        }
+        return out;
+    }
+
+    private void showJuz() {
+        LinearLayout root = page("الأجزاء");
+        List<String> rows = new ArrayList<>();
+        for (int i = 0; i < JUZ.length; i++)
+            rows.add("الجزء " + (i + 1) + "\nمن سورة " + NAMES[JUZ[i][0] - 1] + " آية " + JUZ[i][1]);
+        ListView list = list(root);
+        list.setAdapter(adapter(rows, 20));
+        list.setOnItemClickListener((p, v, pos, id) -> showSura(JUZ[pos][0], JUZ[pos][1]));
+    }
+
+    // أذكار الصباح والمساء من ملف azkar.txt: القسم|الذكر|العدد
+    private void showAzkar(String part) {
+        LinearLayout root = page("أذكار " + (part.equals("صباح") ? "الصباح" : "المساء"));
+        final List<String> texts = new ArrayList<>(), rows = new ArrayList<>();
+        final List<Integer> left = new ArrayList<>();
+        for (String line : lines("azkar.txt")) {
+            String[] f = line.split("\\|");
+            if (f.length < 3 || !f[0].trim().equals(part)) continue;
+            int count;
+            try { count = Integer.parseInt(f[2].trim()); } catch (NumberFormatException e) { count = 1; }
+            texts.add(f[1]);
+            left.add(count);
+            rows.add(f[1] + "\nالمتبقي: " + count);
+        }
+        if (rows.isEmpty()) {
+            root.addView(text("ملف الأذكار غير مضاف. راجع ملف README.", 18, fg()));
+            return;
+        }
+        ListView list = list(root);
+        final ArrayAdapter<String> items = adapter(rows, 20);
+        list.setAdapter(items);
+        list.setOnItemClickListener((p, v, pos, id) -> {
+            int n = Math.max(0, left.get(pos) - 1);
+            left.set(pos, n);
+            rows.set(pos, texts.get(pos) + (n == 0 ? "\n✓ تم" : "\nالمتبقي: " + n));
+            items.notifyDataSetChanged();
+        });
+    }
+
+    private int city() {
+        return Math.max(0, Math.min(CITIES.length - 1, prefs.getInt("city", 0)));
+    }
+
+    private void chooseCity(Runnable after) {
+        new AlertDialog.Builder(this).setItems(CITIES, (d, which) -> {
+            prefs.edit().putInt("city", which).apply();
+            after.run();
+        }).show();
+    }
+
+    private void showPrayer() {
+        LinearLayout root = page("مواقيت الصلاة");
+        root.addView(pill("المدينة: " + CITIES[city()] + " (تغيير)", card(), fg(),
+                v -> chooseCity(this::showPrayer)), margins(-1, -2, 0));
+        Calendar now = Calendar.getInstance();
+        double zone = TimeZone.getDefault().getOffset(now.getTimeInMillis()) / 3600000.0;
+        double[] t = PrayerCalc.times(now.get(Calendar.YEAR), now.get(Calendar.MONTH) + 1,
+                now.get(Calendar.DAY_OF_MONTH), COORDS[city()][0], COORDS[city()][1], zone);
+        String[] names = { "الفجر", "الشروق", "الظهر", "العصر", "المغرب", "العشاء" };
+        for (int i = 0; i < names.length; i++) {
+            int minutes = (int) Math.round(t[i] * 60);
+            int h = minutes / 60 % 24, h12 = h % 12 == 0 ? 12 : h % 12;
+            TextView line = text(names[i] + "    " + String.format(Locale.US, "%d:%02d", h12, minutes % 60)
+                    + (h < 12 ? " ص" : " م"), 22, fg());
+            line.setBackground(round(card(), 14));
+            root.addView(line, margins(-1, -2, 0));
+        }
+        root.addView(text("طريقة الهيئة المصرية للمساحة. راجعها مع أذان منطقتك.", 13, Color.GRAY));
+    }
+
+    private void showQibla() {
+        LinearLayout root = page("القبلة");
+        qiblaOpen = true;
+        root.addView(pill("المدينة: " + CITIES[city()] + " (تغيير)", card(), fg(),
+                v -> chooseCity(this::showQibla)), margins(-1, -2, 0));
+        final double lat = COORDS[city()][0], lng = COORDS[city()][1];
+        final float target = (float) PrayerCalc.qibla(lat, lng);
+        root.addView(text("امسك الموبايل مستوي، ولف لحد ما السهم يشير لأعلى.", 16, fg()));
+        final TextView arrow = text("⬆", 120, GREEN);
+        arrow.setGravity(Gravity.CENTER);
+        root.addView(arrow, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(text("القبلة على " + Math.round(target) + " درجة من الشمال", 16, Color.GRAY));
+
+        sensors = (SensorManager) getSystemService(SENSOR_SERVICE);
+        Sensor sensor = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+        if (sensor == null) {
+            arrow.setText("");
+            root.addView(text("موبايلك لا يدعم البوصلة، استخدم الدرجة مع أي بوصلة.", 16, fg()));
+            return;
+        }
+        final float north = new GeomagneticField((float) lat, (float) lng, 0, System.currentTimeMillis())
+                .getDeclination();
+        compass = new SensorEventListener() {
+            public void onSensorChanged(SensorEvent event) {
+                float[] matrix = new float[9], angles = new float[3];
+                SensorManager.getRotationMatrixFromVector(matrix, event.values);
+                SensorManager.getOrientation(matrix, angles);
+                arrow.setRotation(target - ((float) Math.toDegrees(angles[0]) + north));
+            }
+            public void onAccuracyChanged(Sensor x, int accuracy) {}
+        };
+        sensors.registerListener(compass, sensor, SensorManager.SENSOR_DELAY_UI);
+    }
+
+    private void stopCompass() {
+        if (compass != null) { sensors.unregisterListener(compass); compass = null; }
+    }
+
     private void showDhikr() {
         LinearLayout root = page("الأذكار والتسبيح");
+        final TextView remind = pill(remindLabel(), GOLD, Color.BLACK, null);
+        remind.setOnClickListener(v -> {
+            int hours = prefs.getInt("remind", 0);
+            hours = hours == 0 ? 1 : hours == 1 ? 3 : hours == 3 ? 6 : 0;
+            if (hours > 0 && Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED)
+                requestPermissions(new String[] { "android.permission.POST_NOTIFICATIONS" }, 1);
+            prefs.edit().putInt("remind", hours).apply();
+            Reminder.schedule(this, hours);
+            remind.setText(remindLabel());
+        });
+        root.addView(remind, margins(-1, -2, 0));
+        LinearLayout times = row();
+        tile(times, "أذكار الصباح", v -> showAzkar("صباح"));
+        tile(times, "أذكار المساء", v -> showAzkar("مساء"));
+        root.addView(times);
         root.addView(text("اضغط على الذكر للعدّ، ومطولاً لتصفير العداد.", 14, Color.GRAY));
         final List<String> rows = new ArrayList<>();
         for (int i = 0; i < DHIKR.length; i++) rows.add(DHIKR[i] + "\n" + prefs.getInt("dhikr" + i, 0));
@@ -506,7 +746,7 @@ public class MainActivity extends Activity {
             }), margins(-1, -2, 0));
         }
         root.addView(pill("خطة جديدة", card(), fg(), v ->
-            new android.app.AlertDialog.Builder(this)
+            new AlertDialog.Builder(this)
                 .setMessage("تمسح الخطة الحالية؟")
                 .setPositiveButton("مسح", (d, w) -> {
                     prefs.edit().remove("khDays").remove("khDone").remove("khLast").apply();
@@ -553,6 +793,17 @@ public class MainActivity extends Activity {
     }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+
+    @Override protected void onPause() {
+        stopCompass();
+        super.onPause();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        // أعد تشغيل البوصلة لو كانت شاشة القبلة مفتوحة
+        if (qiblaOpen) showQibla();
+    }
 
     @Override public void onBackPressed() {
         if (inSura) showHome(); else super.onBackPressed();
