@@ -11,6 +11,7 @@ import android.view.Gravity;
 import android.media.MediaPlayer;
 import android.os.Bundle;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.View;
 import android.view.ViewGroup;
@@ -38,6 +39,15 @@ public class MainActivity extends Activity {
     private boolean night, inSura;
     private MediaPlayer player;
     private SeekBar seek;
+    private boolean repeat;
+    private int sleepMinutes;
+    private final Runnable sleepStop = () -> {
+        sleepMinutes = 0;
+        if (player != null && player.isPlaying()) {
+            player.pause();
+            this.play.setText("تشغيل");
+        }
+    };
     private TextView play;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
@@ -180,6 +190,9 @@ public class MainActivity extends Activity {
     private void showHome() {
         inSura = false;
         stopAudio();
+        handler.removeCallbacks(sleepStop);
+        sleepMinutes = 0;
+        repeat = false;
         LinearLayout root = screen();
 
         LinearLayout h = header(root, "القرآن الكريم");
@@ -192,6 +205,19 @@ public class MainActivity extends Activity {
         final int ms = prefs.getInt("markSura", 0), ma = prefs.getInt("markAya", 0);
         if (ms > 0) root.addView(pill("متابعة القراءة: " + NAMES[ms - 1] + " آية " + ma,
                 GREEN, Color.WHITE, v -> showSura(ms, ma)), margins(-1, -2, 0));
+
+        LinearLayout tools = row();
+        tools.addView(pill("خطة الختمة", GOLD, Color.BLACK, v -> showKhatma()), margins(0, -2, 1));
+        tools.addView(pill("المراجعة", GOLD, Color.BLACK, v -> showReview()), margins(0, -2, 1));
+        root.addView(tools);
+
+        final List<Integer> due = memorized();
+        if (!due.isEmpty()) {
+            final int old = due.get(0);
+            long days = today() - prefs.getLong("rev" + old, 0);
+            if (days >= 7) root.addView(pill("بقالك " + days + " يوم ما راجعتش سورة " + NAMES[old - 1],
+                    card(), fg(), v -> showSura(old, 1, true)), margins(-1, -2, 0));
+        }
 
         EditText search = new EditText(this);
         search.setHint("ابحث في الآيات");
@@ -233,6 +259,10 @@ public class MainActivity extends Activity {
     }
 
     private void showSura(int sura, int aya) {
+        showSura(sura, aya, false);
+    }
+
+    private void showSura(int sura, int aya, boolean test) {
         inSura = true;
         stopAudio();
         LinearLayout root = screen();
@@ -243,10 +273,46 @@ public class MainActivity extends Activity {
         hint.setGravity(Gravity.CENTER);
         root.addView(hint);
 
-        List<String> rows = new ArrayList<>();
-        for (Aya a : all) if (a.sura == sura) rows.add(a.text + " ﴿" + a.num + "﴾");
+        final boolean[] hidden = { test };
+        final List<String> full = new ArrayList<>();
+        for (Aya a : all) if (a.sura == sura) full.add(a.text + " ﴿" + a.num + "﴾");
+        final List<String> rows = new ArrayList<>(full);
+        final Runnable mask = () -> {
+            for (int k = 0; k < full.size(); k++)
+                rows.set(k, hidden[0] ? "﴿" + (k + 1) + "﴾  اضغط لإظهار الآية" : full.get(k));
+        };
+        mask.run();
+
+        LinearLayout tools = row();
+        root.addView(tools);
         ListView list = list(root);
-        list.setAdapter(adapter(rows, 24));
+        final ArrayAdapter<String> items = adapter(rows, 24);
+        list.setAdapter(items);
+
+        final TextView testButton = pill(test ? "إظهار الكل" : "وضع التسميع", GOLD, Color.BLACK, null);
+        testButton.setOnClickListener(v -> {
+            hidden[0] = !hidden[0];
+            testButton.setText(hidden[0] ? "إظهار الكل" : "وضع التسميع");
+            mask.run();
+            items.notifyDataSetChanged();
+        });
+        tools.addView(testButton, margins(0, -2, 1));
+
+        final boolean known = prefs.getLong("rev" + sura, 0) > 0;
+        final TextView saved = pill(known ? "راجعتها اليوم" : "حفظتها", card(), fg(), null);
+        saved.setOnClickListener(v -> {
+            prefs.edit().putLong("rev" + sura, today()).apply();
+            saved.setText("راجعتها اليوم");
+            toast("تم تسجيلها في المراجعة");
+        });
+        tools.addView(saved, margins(0, -2, 1));
+
+        list.setOnItemClickListener((p, v, pos, id) -> {
+            if (hidden[0]) {
+                rows.set(pos, full.get(pos));
+                items.notifyDataSetChanged();
+            }
+        });
         list.setSelection(aya - 1);
         list.setOnItemLongClickListener((p, v, pos, id) -> {
             prefs.edit().putInt("markSura", sura).putInt("markAya", pos + 1).apply();
@@ -283,7 +349,130 @@ public class MainActivity extends Activity {
         buttons.addView(play, margins(0, -2, 1.4f));
         buttons.addView(next, margins(0, -2, 1));
         panel.addView(buttons);
+
+        LinearLayout extra = row();
+        final TextView again = pill(repeat ? "تكرار: شغال" : "تكرار: متوقف", bg(), fg(), null);
+        again.setOnClickListener(v -> {
+            repeat = !repeat;
+            again.setText(repeat ? "تكرار: شغال" : "تكرار: متوقف");
+        });
+        final TextView sleep = pill(sleepLabel(), bg(), fg(), null);
+        sleep.setOnClickListener(v -> {
+            sleepMinutes = sleepMinutes >= 30 ? 0 : sleepMinutes + 10;
+            handler.removeCallbacks(sleepStop);
+            if (sleepMinutes > 0) handler.postDelayed(sleepStop, sleepMinutes * 60000L);
+            sleep.setText(sleepLabel());
+        });
+        extra.addView(again, margins(0, -2, 1));
+        extra.addView(sleep, margins(0, -2, 1));
+        panel.addView(extra);
         root.addView(panel, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private String sleepLabel() {
+        return sleepMinutes == 0 ? "مؤقت النوم" : "يقف بعد " + sleepMinutes + " د";
+    }
+
+    private long today() {
+        long now = System.currentTimeMillis();
+        return (now + TimeZone.getDefault().getOffset(now)) / 86400000L;
+    }
+
+    private List<Integer> memorized() {
+        List<Integer> out = new ArrayList<>();
+        for (int i = 1; i <= 114; i++) if (prefs.getLong("rev" + i, 0) > 0) out.add(i);
+        Collections.sort(out, (a, b) -> Long.compare(prefs.getLong("rev" + a, 0), prefs.getLong("rev" + b, 0)));
+        return out;
+    }
+
+    private LinearLayout page(String title) {
+        inSura = true;
+        LinearLayout root = screen();
+        LinearLayout h = header(root, title);
+        h.addView(pill("رجوع", GOLD, Color.BLACK, v -> showHome()), new LinearLayout.LayoutParams(dp(84), -2));
+        return root;
+    }
+
+    private void showReview() {
+        LinearLayout root = page("المراجعة");
+        final List<Integer> suras = memorized();
+        if (suras.isEmpty()) {
+            root.addView(text("افتح أي سورة حفظتها واضغط «حفظتها».", 18, fg()));
+            return;
+        }
+        root.addView(text("الأقدم مراجعةً أولاً. اضغط للتسميع، ومطولاً للحذف.", 14, Color.GRAY));
+        List<String> rows = new ArrayList<>();
+        for (int n : suras) {
+            long days = today() - prefs.getLong("rev" + n, 0);
+            rows.add("سورة " + NAMES[n - 1] + (days == 0 ? "\nراجعتها اليوم" : "\nمن " + days + " يوم"));
+        }
+        ListView list = list(root);
+        list.setAdapter(adapter(rows, 20));
+        list.setOnItemClickListener((p, v, pos, id) -> showSura(suras.get(pos), 1, true));
+        list.setOnItemLongClickListener((p, v, pos, id) -> {
+            prefs.edit().remove("rev" + suras.get(pos)).apply();
+            showReview();
+            return true;
+        });
+    }
+
+    private String place(int index) {
+        Aya a = all.get(index);
+        return "سورة " + NAMES[a.sura - 1] + " آية " + a.num;
+    }
+
+    private void showKhatma() {
+        LinearLayout root = page("خطة الختمة");
+        final int days = prefs.getInt("khDays", 0), done = prefs.getInt("khDone", 0);
+        if (days == 0 || done >= all.size()) {
+            root.addView(text(done >= all.size() && days > 0 ? "مبارك، أتممت الختمة!" : "عايز تختم في كام يوم؟", 20, fg()));
+            final EditText input = new EditText(this);
+            input.setInputType(InputType.TYPE_CLASS_NUMBER);
+            input.setHint("30");
+            input.setTextColor(fg());
+            input.setHintTextColor(Color.GRAY);
+            root.addView(input, margins(-1, -2, 0));
+            root.addView(pill("ابدأ الختمة", GREEN, Color.WHITE, v -> {
+                String value = input.getText().toString();
+                int n = 30;
+                if (value.length() > 0) n = value.length() > 4 ? 0 : Integer.parseInt(value);
+                if (n < 1) { toast("اكتب عدد أيام صحيح"); return; }
+                prefs.edit().putInt("khDays", n).putInt("khDone", 0)
+                        .putLong("khStart", today()).remove("khLast").apply();
+                showKhatma();
+            }), margins(-1, -2, 0));
+            return;
+        }
+
+        root.addView(text("أنجزت " + (done * 100 / all.size()) + "٪ من المصحف", 22, fg()));
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(all.size());
+        bar.setProgress(done);
+        root.addView(bar, margins(-1, -2, 0));
+
+        if (prefs.getLong("khLast", -1) == today()) {
+            root.addView(text("تم ورد النهارده، نكمل بكرة إن شاء الله.", 18, fg()));
+        } else {
+            long left = Math.max(1, days - (today() - prefs.getLong("khStart", today())));
+            int amount = (int) ((all.size() - done + left - 1) / left);
+            final int end = Math.min(all.size(), done + amount);
+            root.addView(text("ورد النهارده\nمن " + place(done) + "\nإلى " + place(end - 1), 20, fg()));
+            root.addView(pill("اقرأ الورد", GREEN, Color.WHITE,
+                    v -> showSura(all.get(done).sura, all.get(done).num)), margins(-1, -2, 0));
+            root.addView(pill("خلصت ورد النهارده", GOLD, Color.BLACK, v -> {
+                prefs.edit().putInt("khDone", end).putLong("khLast", today()).apply();
+                showKhatma();
+            }), margins(-1, -2, 0));
+        }
+        root.addView(pill("خطة جديدة", card(), fg(), v ->
+            new android.app.AlertDialog.Builder(this)
+                .setMessage("تمسح الخطة الحالية؟")
+                .setPositiveButton("مسح", (d, w) -> {
+                    prefs.edit().remove("khDays").remove("khDone").remove("khLast").apply();
+                    showKhatma();
+                })
+                .setNegativeButton("إلغاء", null)
+                .show()), margins(-1, -2, 0));
     }
 
     private void playSura(int sura) {
@@ -303,7 +492,8 @@ public class MainActivity extends Activity {
             player.setDataSource(f.getFileDescriptor(), f.getStartOffset(), f.getLength());
             player.prepare();
             player.setOnCompletionListener(m -> {
-                if (sura < 114) playSura(sura + 1);
+                if (repeat) { player.seekTo(0); player.start(); }
+                else if (sura < 114) playSura(sura + 1);
                 else play.setText("تشغيل");
             });
             player.start();
@@ -329,6 +519,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         stopAudio();
+        handler.removeCallbacks(sleepStop);
         super.onDestroy();
     }
 }
