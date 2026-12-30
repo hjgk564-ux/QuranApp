@@ -1,0 +1,22 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Quran text
+        run: test -f app/src/main/assets/quran.txt
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - name: Get audio
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          sh get_audio.sh
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuranApp-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
