@@ -46,7 +46,7 @@ public class Reminder extends BroadcastReceiver {
         }
         int i = prefs.getInt("remindIndex", 0) % MainActivity.DHIKR.length;
         prefs.edit().putInt("remindIndex", i + 1).apply();
-        manager.notify(1, b.setSmallIcon(R.drawable.icon)
+        manager.notify(1, b.setSmallIcon(R.drawable.notify)
                 .setContentTitle(MainActivity.DHIKR[i])
                 .setContentIntent(PendingIntent.getActivity(c, 0,
                         new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))

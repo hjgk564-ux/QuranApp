@@ -3,6 +3,8 @@ on: [push, workflow_dispatch]
 jobs:
   apk:
     runs-on: ubuntu-latest
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
     steps:
       - uses: actions/checkout@v4
       - name: Check Quran text
@@ -14,12 +16,16 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: '8.7' }
+        with: { gradle-version: '8.11.1' }
       # مفتاح توقيع ثابت حتى تُثبَّت التحديثات فوق النسخة القديمة
       - uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
           key: debug-keystore-v1
+      - uses: actions/cache@v4
+        with:
+          path: audiopack/src/main/assets/audio
+          key: audio-alafasy-12k-v1
       - name: Get audio
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg
@@ -29,3 +35,15 @@ jobs:
         with:
           name: QuranApp-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Build signed bundle for Google Play
+        if: env.KEYSTORE_BASE64 != ''
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          KEYSTORE_FILE="$RUNNER_TEMP/upload.jks" gradle bundleRelease
+      - uses: actions/upload-artifact@v4
+        if: env.KEYSTORE_BASE64 != ''
+        with:
+          name: QuranApp-play
+          path: app/build/outputs/bundle/release/app-release.aab

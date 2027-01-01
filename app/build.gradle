@@ -1,13 +1,29 @@
 plugins { id 'com.android.application' }
 android {
     namespace 'com.example.quran'
-    compileSdk 34
+    compileSdk 36
+    // الصوت في حزمة منفصلة لأن متجر Play يحد حجم التطبيق الأساسي
+    assetPacks = [':audiopack']
+    sourceSets { debug { assets.srcDirs += '../audiopack/src/main/assets' } }
     defaultConfig {
-        applicationId 'com.example.quran'
+        applicationId 'com.khaledomar.quran'
         minSdk 24
-        targetSdk 34
+        targetSdk 36
         versionCode 1
         versionName '1.0'
+    }
+    // مفتاح الرفع يأتي من أسرار GitHub ولا يُحفظ في المستودع
+    def store = System.getenv('KEYSTORE_FILE')
+    if (store) {
+        signingConfigs {
+            upload {
+                storeFile file(store)
+                storePassword System.getenv('KEYSTORE_PASSWORD')
+                keyAlias 'upload'
+                keyPassword System.getenv('KEYSTORE_PASSWORD')
+            }
+        }
+        buildTypes { release { signingConfig signingConfigs.upload } }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

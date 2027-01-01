@@ -1,0 +1,5 @@
+plugins { id 'com.android.asset-pack' }
+assetPack {
+    packName = 'audiopack'
+    dynamicDelivery { deliveryType = 'install-time' }
+}
