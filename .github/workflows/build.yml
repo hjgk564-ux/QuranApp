@@ -12,7 +12,7 @@ jobs:
           mkdir -p app/src/main/assets
           if [ -f quran.txt ]; then cp quran.txt app/src/main/assets/; fi
           test -f app/src/main/assets/quran.txt
-          for f in tafsir.txt azkar.txt; do if [ -f "$f" ]; then cp "$f" app/src/main/assets/; fi; done
+          for f in tafsir.txt azkar.txt azkar_audio.txt; do if [ -f "$f" ]; then cp "$f" app/src/main/assets/; fi; done
       - name: Get tafsir from Tanzil
         run: |
           out=app/src/main/assets/tafsir.txt
@@ -21,6 +21,14 @@ jobs:
           fi
           if [ -f "$out" ] && [ "$(grep -cE '^[0-9]+\|[0-9]+\|' "$out")" != 6236 ]; then rm -f "$out"; fi
           [ -f "$out" ] || echo "::warning::لم يتم تنزيل التفسير"
+      # تسجيل أذان ملك عام (CC0) من ويكيميديا كومنز
+      - name: Get adhan sound
+        run: |
+          mkdir -p app/src/main/res/raw
+          out=app/src/main/res/raw/adhan.ogg
+          curl -fsSL --retry 3 -A "QuranApp-build (github.com/hjgk564-ux/QuranApp)" \
+            https://commons.wikimedia.org/wiki/Special:FilePath/Beautiful_adhan.ogg -o "$out"
+          test "$(head -c 4 "$out")" = OggS
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
@@ -38,6 +46,16 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg
           sh get_audio.sh
+      # الأذكار بصوت مولّد بالذكاء الاصطناعي، والآيات بصوت قارئ
+      - name: Make adhkar audio
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tts"
+          "$RUNNER_TEMP/tts/bin/pip" install -q piper-tts
+          base=https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/clartts/medium
+          for f in ar_JO-clartts-medium.onnx ar_JO-clartts-medium.onnx.json; do
+            curl -fsSL --retry 3 "$base/$f" -o "$RUNNER_TEMP/$f"
+          done
+          "$RUNNER_TEMP/tts/bin/python" tools/make_adhkar.py "$RUNNER_TEMP/ar_JO-clartts-medium.onnx"
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:

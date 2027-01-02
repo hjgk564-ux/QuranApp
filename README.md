@@ -30,3 +30,8 @@
 ## ملفات اختيارية (في الصفحة الرئيسية للمستودع)
 - `tafsir.txt`: من tanzil.net/trans اختر العربية "تفسير المیسر" بصيغة Text (with aya numbers).
 - `azkar.txt`: من مصدر موثوق، كل سطر: `صباح|نص الذكر|العدد` أو `مساء|نص الذكر|العدد`.
+
+## مصادر الصوت
+- صوت الأذكار مولّد آلياً بمحرك Piper والنموذج ar_JO-clartts-medium، المدرّب على بيانات ClArTTS (https://www.clartts.com) برخصة CC BY 4.0.
+- الأذان: Beautiful adhan.ogg من Adam-synagda على ويكيميديا كومنز (CC0).
+- التلاوة: مشاري العفاسي (mp3quran.net و everyayah.com).

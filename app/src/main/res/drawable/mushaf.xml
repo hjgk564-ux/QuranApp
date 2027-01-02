@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp" android:height="96dp"
+    android:viewportWidth="96" android:viewportHeight="96">
+    <!-- مصحف مفتوح على رحل -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M46,22C36,13 20,12 6,17V63C20,58 36,60 46,68ZM50,22C60,13 76,12 90,17V63C76,58 60,60 50,68Z"/>
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="6" android:strokeLineCap="round"
+        android:pathData="M26,70L70,88M70,70L26,88"/>
+</vector>

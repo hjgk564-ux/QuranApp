@@ -7,7 +7,13 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.app.AlarmManager;
+import android.content.pm.ApplicationInfo;
+import android.content.ActivityNotFoundException;
+import android.net.Uri;
+import android.provider.Settings;
 import android.content.Intent;
+import android.speech.RecognizerIntent;
 import android.hardware.GeomagneticField;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
@@ -17,8 +23,11 @@ import android.view.WindowManager;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
@@ -56,10 +65,23 @@ public class MainActivity extends Activity {
     private boolean night, inSura;
     private MediaPlayer player;
     private SeekBar seek;
-    private static final String CAIRO_RADIO = "http://stream.radiojar.com/8s5u5tpdtwzuv";
+    // الإذاعات الأربع في الرئيسية
+    private static final String[][] MAIN_RADIOS = {
+        {"إذاعة مصر", "http://stream.radiojar.com/8s5u5tpdtwzuv"},
+        { "إذاعة السعودية", "http://stream.radiojar.com/0tpy1h0kxtzuv" },
+        {"الحرم المكي", "https://win.holol.com/live/quran/playlist.m3u8"},
+        {"المسجد النبوي", "https://win.holol.com/live/sunnah/playlist.m3u8"} };
+    private static final int VOICE = 7;
+    private static final String INSTAPAY = "https://ipn.eg/S/yousef1351976/instapay/7PBMrm";
+    private static final String CONTACT_EMAIL = "";
+    private static final String[][] DONATIONS = { {"رقم المحفظة", "01117497275"} };
+    private static final String RECITERS_API = "https://www.mp3quran.net/api/v3/reciters?language=ar";
+    private final List<String> voiceKeys = new ArrayList<>();
     private static final String RADIOS_API = "https://mp3quran.net/api/v3/radios?language=ar";
     private boolean onPlayer;
     private int playingSura, screenId, radioRequest;
+    private String radioName, radioState;
+    private TextView radioView;
     private TextView elapsed, total;
     private SensorManager sensors;
     private SensorEventListener compass;
@@ -69,7 +91,7 @@ public class MainActivity extends Activity {
         {18,75},{21,1},{23,1},{25,21},{27,56},{29,46},{33,31},{36,28},{39,32},{41,47},{46,1},{51,31},{58,1},{67,1},{78,1}};
     private static final String[] CITIES = { "القاهرة", "الإسكندرية", "المنصورة", "طنطا", "الزقازيق", "بورسعيد",
         "الإسماعيلية", "السويس", "الفيوم", "المنيا", "أسيوط", "سوهاج", "الأقصر", "أسوان", "الغردقة", "مرسى مطروح" };
-    private static final double[][] COORDS = { {30.044,31.236}, {31.200,29.919}, {31.041,31.380}, {30.787,31.000},
+    static final double[][] COORDS = { {30.044,31.236}, {31.200,29.919}, {31.041,31.380}, {30.787,31.000},
         {30.587,31.502}, {31.265,32.302}, {30.604,32.272}, {29.967,32.549}, {29.309,30.842}, {28.110,30.750},
         {27.181,31.184}, {26.557,31.695}, {25.687,32.640}, {24.089,32.900}, {27.258,33.812}, {31.354,27.237} };
     static final String[] DHIKR = {
@@ -88,9 +110,12 @@ public class MainActivity extends Activity {
     private int sleepMinutes;
     private final Runnable sleepStop = () -> {
         sleepMinutes = 0;
-        if (player != null && player.isPlaying()) {
+        if (radioName != null) {
+            stopAudio();
+            if (radioView != null) radioView.setText("توقفت بمؤقت النوم");
+        } else if (player != null && player.isPlaying()) {
             player.pause();
-            this.play.setText("تشغيل");
+            if (this.play != null) this.play.setText("تشغيل");
         }
     };
     private TextView play;
@@ -111,6 +136,7 @@ public class MainActivity extends Activity {
         getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         try {
             load();
+            Adhan.schedule(this);
             showHome();
         } catch (Exception e) {
             TextView t = text("ملف المصحف ناقص أو غير كامل.\nراجع ملف README.\n" + e.getMessage(), 18, fg());
@@ -143,22 +169,35 @@ public class MainActivity extends Activity {
                 .replaceAll("[أإآٱ]", "ا").replace('ى', 'ي').replace('ة', 'ه').trim();
     }
 
-    private static final int GREEN = Color.rgb(62, 104, 88);
-    private static final int GOLD = Color.rgb(234, 221, 192);
+    private static final int GREEN = Color.rgb(10, 77, 58);
+    private static final int IVORY = Color.rgb(255, 253, 240);
 
-    private int fg() { return night ? Color.rgb(240, 236, 224) : Color.rgb(18, 18, 18); }
-    private int bg() { return night ? Color.rgb(16, 22, 20) : Color.rgb(245, 241, 232); }
-    private int card() { return night ? Color.rgb(29, 39, 36) : Color.rgb(255, 251, 245); }
+    private int main() { return night ? IVORY : GREEN; }
+    private int on() { return night ? GREEN : IVORY; }
+    private int fg() { return main(); }
+    private int bg() { return on(); }
+    private int card() { return on(); }
+    private int muted() { return main(); }
 
-    private int muted() { return night ? Color.rgb(185, 185, 175) : Color.rgb(80, 80, 80); }
+    // العناوين بالأبيض الناصع على الخلفية الخضراء
+    private int heading() { return night ? GREEN : Color.WHITE; }
 
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
-    private GradientDrawable round(int color, int radius) {
+    // الأزرار الممتلئة لها إطار أبيض خفيف داخل حافتها
+    private Drawable round(int color, int radius) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(color);
         d.setCornerRadius(dp(radius));
-        return d;
+        d.setStroke(dp(1), main());
+        if (color != main()) return d;
+        GradientDrawable ring = new GradientDrawable();
+        ring.setColor(Color.TRANSPARENT);
+        ring.setCornerRadius(dp(Math.max(2, radius - 4)));
+        ring.setStroke(dp(1), night ? GREEN : Color.WHITE);
+        LayerDrawable framed = new LayerDrawable(new Drawable[] { d, ring });
+        framed.setLayerInset(1, dp(4), dp(4), dp(4), dp(4));
+        return framed;
     }
 
     private TextView text(String s, int size, int color) {
@@ -206,7 +245,7 @@ public class MainActivity extends Activity {
         // الإمضاء ثابت أسفل كل شاشة
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackgroundColor(GREEN);
+        page.setBackgroundColor(main());
         // أندرويد 15 وما بعده يرسم تحت أشرطة النظام، فنترك مسافة لها
         page.setOnApplyWindowInsetsListener((v, insets) -> {
             v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
@@ -214,9 +253,10 @@ public class MainActivity extends Activity {
             return insets;
         });
         page.addView(root, new LinearLayout.LayoutParams(-1, 0, 1));
-        TextView sign = text("خالد عمر  •  Khaled Omar", 12, Color.WHITE);
+        TextView sign = text("حقوق التصميم والتطوير محفوظة – خالد عمر\nAll Design & Development Rights Reserved – Khaled Omar", 11, on());
         sign.setGravity(Gravity.CENTER);
-        sign.setBackgroundColor(GREEN);
+        sign.setBackgroundColor(main());
+        sign.setPadding(dp(8), dp(4), dp(8), dp(4));
         page.addView(sign, new LinearLayout.LayoutParams(-1, -2));
         setContentView(page);
         return root;
@@ -224,9 +264,9 @@ public class MainActivity extends Activity {
 
     private LinearLayout header(LinearLayout root, String title) {
         LinearLayout h = row();
-        h.setBackgroundColor(GREEN);
+        h.setBackgroundColor(main());
         h.setPadding(dp(8), dp(10), dp(8), dp(10));
-        TextView t = text(title, 22, Color.WHITE);
+        TextView t = text(title, 22, heading());
         h.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
         root.addView(h, new LinearLayout.LayoutParams(-1, -2));
         return h;
@@ -256,39 +296,98 @@ public class MainActivity extends Activity {
         };
     }
 
-    // الرئيسية: متابعة القراءة وستة أزرار
+    // الرئيسية: الإذاعات أولاً، ثم القرآن بدون إنترنت، ثم باقي الوظائف
     private void showHome() {
         inSura = false;
-        stopAudio();
-        handler.removeCallbacks(sleepStop);
-        sleepMinutes = 0;
+        if (radioName == null) {
+            stopAudio();
+            handler.removeCallbacks(sleepStop);
+            sleepMinutes = 0;
+            radioState = null;
+        }
         repeat = false;
         LinearLayout root = screen();
 
         LinearLayout h = header(root, "القرآن الكريم");
-        h.addView(pill(night ? "نهاري" : "ليلي", GOLD, Color.BLACK, v -> {
+        h.addView(pill("ادعمنا", card(), fg(), v -> showSupport()), new LinearLayout.LayoutParams(dp(84), -2));
+        h.addView(pill(night ? "نهاري" : "ليلي", card(), fg(), v -> {
             night = !night;
             prefs.edit().putBoolean("night", night).apply();
             showHome();
         }), new LinearLayout.LayoutParams(dp(84), -2));
 
-        reminder = pill(DHIKR[dhikrIndex], card(), fg(), v -> showDhikr());
-        root.addView(reminder, margins(-1, -2, 0));
-        handler.postDelayed(rotate, 15000);
+        // القسم الأول: إذاعات القرآن الكريم
+        LinearLayout radios = section(root, 3);
+        TextView band = title("إذاعات القرآن الكريم", 20);
+        band.setTextColor(heading());
+        band.setBackground(round(main(), 16));
+        radios.addView(band, margins(-1, -2, 0));
+        for (int i = 0; i < MAIN_RADIOS.length; i += 2) {
+            LinearLayout line = row();
+            for (int k = i; k < i + 2; k++) {
+                final String[] station = MAIN_RADIOS[k];
+                line.addView(pill(station[0], main(), on(), v -> playRadio(station[0], station[1])), margins(0, -1, 1));
+            }
+            radios.addView(line, new LinearLayout.LayoutParams(-1, 0, 1));
+        }
+        radioView = title(radioState != null ? radioState : "اختر إذاعة (تحتاج إنترنت)", 13);
+        radios.addView(radioView);
+        LinearLayout controls = row();
+        solid(controls, "إيقاف", v -> {
+            stopAudio();
+            radioStatus("متوقفة");
+        });
+        solid(controls, "باقي الإذاعات", v -> showRadios());
+        radios.addView(controls);
 
+        // القسم الثاني: القرآن الكريم بدون إنترنت بأيقونة كبيرة
+        LinearLayout quran = section(root, 5);
+        LinearLayout mushaf = new LinearLayout(this);
+        mushaf.setOrientation(LinearLayout.VERTICAL);
+        mushaf.setGravity(Gravity.CENTER);
+        mushaf.setBackground(round(main(), 20));
+        mushaf.setOnClickListener(v -> showMushaf(false));
+        ImageView art = new ImageView(this);
+        art.setImageResource(R.drawable.mushaf);
+        art.setColorFilter(on());
+        mushaf.addView(art, new LinearLayout.LayoutParams(-1, 0, 1));
+        TextView name = text("القرآن الكريم بدون إنترنت", 20, heading());
+        name.setGravity(Gravity.CENTER);
+        mushaf.addView(name, new LinearLayout.LayoutParams(-1, -2));
+        quran.addView(mushaf, margins(-1, 0, 1));
+        LinearLayout under = row();
+        solid(under, "الاستماع للتلاوة", v -> showMushaf(true));
+        under.addView(pill("ابحث بالميكروفون", main(), on(), v -> voiceSearch()), margins(0, -2, 1));
+        quran.addView(under);
         final int ls = prefs.getInt("lastSura", 0), la = prefs.getInt("lastAya", 1);
-        root.addView(big(ls > 0 ? "متابعة القراءة\nسورة " + NAMES[ls - 1] + " • آية " + la : "ابدأ القراءة",
-                GREEN, Color.WHITE, v -> showSura(ls > 0 ? ls : 1, ls > 0 ? la : 1)), margins(-1, 0, 1));
+        if (ls > 0) quran.addView(pill("متابعة: " + NAMES[ls - 1] + " آية " + la, card(), fg(),
+                v -> showSura(ls, la)), margins(-1, -2, 0));
 
-        LinearLayout one = row(), two = row(), three = row();
-        grid(one, "المصحف", v -> showMushaf(false));
-        grid(one, "الاستماع", v -> showMushaf(true));
-        grid(two, "الإذاعات", v -> showRadios());
-        grid(two, "الأذكار", v -> showDhikr());
-        grid(three, "الصلاة والقبلة", v -> showPrayer());
-        grid(three, "حفظي وختمتي", v -> showMine());
-        for (LinearLayout line : new LinearLayout[] { one, two, three })
-            root.addView(line, new LinearLayout.LayoutParams(-1, 0, 1));
+        // باقي الوظائف: أزرار صغيرة
+        LinearLayout small = row();
+        solid(small, "الأذكار", v -> showDhikr());
+        solid(small, "الصلاة والقبلة", v -> showPrayer());
+        solid(small, "القرّاء", v -> showReciters());
+        solid(small, "حفظي وختمتي", v -> showMine());
+        root.addView(small);
+        reminder = title(DHIKR[dhikrIndex], 14);
+        root.addView(reminder);
+        handler.postDelayed(rotate, 15000);
+    }
+
+    private LinearLayout section(LinearLayout root, int weight) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(round(card(), 20));
+        root.addView(box, margins(-1, 0, weight));
+        return box;
+    }
+
+    private TextView title(String label, int size) {
+        TextView t = text(label, size, fg());
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(8), dp(4), dp(8), dp(4));
+        return t;
     }
 
     private TextView big(String label, int back, int color, View.OnClickListener l) {
@@ -301,6 +400,51 @@ public class MainActivity extends Activity {
         line.addView(big(label, card(), fg(), l), margins(0, -1, 1));
     }
 
+    // الدعاء والملاحظات والتبرع
+    private void showSupport() {
+        LinearLayout outer = page("ادعمنا");
+        ScrollView scroll = new ScrollView(this);
+        outer.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(root);
+
+        root.addView(title("هذا العمل لوجه الله تعالى", 22), margins(-1, -2, 0));
+        root.addView(title("فضلًا لا أمرًا، لا تنسوا المطوّر وفريق العمل ووالديهم من صالح دعائكم.", 19),
+                margins(-1, -2, 0));
+        root.addView(title("ادعمنا بملاحظاتك وتعليقاتك، فبها يكبر العمل ويتحسن.", 18), margins(-1, -2, 0));
+        if (!CONTACT_EMAIL.isEmpty())
+            root.addView(big("أرسل ملاحظاتك", main(), on(), v -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_SENDTO, Uri.parse(
+                            "mailto:" + CONTACT_EMAIL + "?subject=" + Uri.encode("ملاحظات على تطبيق القرآن الكريم"))));
+                } catch (ActivityNotFoundException e) {
+                    toast("لا يوجد تطبيق بريد. راسلنا على " + CONTACT_EMAIL);
+                }
+            }), margins(-1, -2, 0));
+
+        // متجر Play لا يسمح بروابط التبرع للمطوّر، فتظهر في نسخة التثبيت المباشر فقط
+        boolean direct = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        if (direct && DONATIONS.length > 0) {
+            root.addView(title("ومن أحب المساهمة في تطوير العمل، فهذه حساباتنا. (اضغط للنسخ)", 18),
+                    margins(-1, -2, 0));
+            for (String[] account : DONATIONS)
+                root.addView(big(account[0] + "\n" + account[1], card(), fg(), v -> {
+                    ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
+                            .setPrimaryClip(ClipData.newPlainText(account[0], account[1]));
+                    toast("تم النسخ");
+                }), margins(-1, -2, 0));
+            root.addView(big("ادعمنا عبر إنستاباي\nyousef1351976@instapay", main(), on(), v -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(INSTAPAY)));
+                } catch (ActivityNotFoundException e) {
+                    toast("لا يوجد تطبيق يفتح الرابط");
+                }
+            }), margins(-1, -2, 0));
+        }
+        root.addView(title("جزاكم الله خيرًا، وجعله في ميزان حسناتكم.", 18), margins(-1, -2, 0));
+    }
+
     private void showMine() {
         LinearLayout root = page("حفظي وختمتي");
         root.addView(big("خطة الختمة", card(), fg(), v -> showKhatma()), margins(-1, -2, 0));
@@ -310,7 +454,7 @@ public class MainActivity extends Activity {
             final int old = due.get(0);
             long days = today() - prefs.getLong("rev" + old, 0);
             if (days >= 7) root.addView(pill("بقالك " + days + " يوم ما راجعتش سورة " + NAMES[old - 1],
-                    GOLD, Color.BLACK, v -> showSura(old, 1, true)), margins(-1, -2, 0));
+                    card(), fg(), v -> showSura(old, 1, true)), margins(-1, -2, 0));
         }
     }
 
@@ -324,6 +468,8 @@ public class MainActivity extends Activity {
             root.addView(tools);
         }
 
+        if (listen) root.addView(pill("مكتبة القرّاء", main(), on(), v -> showReciters()), margins(-1, -2, 0));
+
         EditText search = new EditText(this);
         search.setHint("ابحث في الآيات");
         search.setTextColor(fg());
@@ -332,6 +478,7 @@ public class MainActivity extends Activity {
         search.setPadding(dp(20), dp(12), dp(20), dp(12));
         search.setBackground(round(card(), 24));
         root.addView(search, margins(-1, -2, 0));
+        if (!listen) root.addView(pill("ابحث بالميكروفون", main(), on(), v -> voiceSearch()), margins(-1, -2, 0));
 
         ListView list = list(root);
         final List<Aya> results = new ArrayList<>();
@@ -364,6 +511,58 @@ public class MainActivity extends Activity {
         });
     }
 
+    // البحث بالصوت: خدمة التعرف على الكلام في الهاتف تحوّل الصوت إلى نص
+    private void voiceSearch() {
+        stopAudio();
+        Intent listen = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA")
+                .putExtra(RecognizerIntent.EXTRA_PROMPT, "اقرأ الآية أو جزءًا منها")
+                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
+        try {
+            startActivityForResult(listen, VOICE);
+        } catch (ActivityNotFoundException e) {
+            toast("الهاتف لا يوفر التعرف على الصوت. ثبّت تطبيق Google.");
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != VOICE || result != RESULT_OK || data == null) return;
+        List<String> heard = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+        if (heard != null && !heard.isEmpty()) showVoiceResults(heard);
+    }
+
+    private void showVoiceResults(List<String> heard) {
+        LinearLayout root = page("البحث بالصوت");
+        TextView said = text("سمعت: " + heard.get(0), 16, fg());
+        said.setGravity(Gravity.CENTER);
+        root.addView(said);
+        root.addView(pill("تكلم مرة أخرى", main(), on(), v -> voiceSearch()), margins(-1, -2, 0));
+
+        if (voiceKeys.isEmpty()) for (Aya a : all) voiceKeys.add(VoiceSearch.key(a.text));
+        Map<String, String> tafsir = new HashMap<>();
+        for (String line : lines("tafsir.txt")) {
+            String[] p = line.split("\\|", 3);
+            if (p.length == 3) tafsir.put(p[0] + "|" + p[1], p[2]);
+        }
+        final List<Aya> found = new ArrayList<>();
+        List<String> rows = new ArrayList<>();
+        for (int i : VoiceSearch.rank(voiceKeys, heard, 10)) {
+            Aya a = all.get(i);
+            found.add(a);
+            String meaning = tafsir.get(a.sura + "|" + a.num);
+            rows.add(a.text + " ﴿" + NAMES[a.sura - 1] + ": " + a.num + "﴾\n\nالتفسير الميسر: "
+                    + (meaning != null ? meaning : "غير متوفر في هذه النسخة"));
+        }
+        if (rows.isEmpty()) rows.add("لم أجد آية قريبة. أعد القراءة بوضوح.");
+        ListView list = list(root);
+        list.setAdapter(adapter(rows, 19));
+        list.setOnItemClickListener((p, v, pos, id) -> {
+            if (pos < found.size()) showSura(found.get(pos).sura, found.get(pos).num);
+        });
+    }
+
     private void showSura(int sura, int aya) {
         showSura(sura, aya, false);
     }
@@ -373,7 +572,7 @@ public class MainActivity extends Activity {
         if (playingSura != sura) stopAudio();
         LinearLayout root = screen();
         LinearLayout h = header(root, "سورة " + NAMES[sura - 1]);
-        h.addView(pill("رجوع", GOLD, Color.BLACK, v -> showHome()), new LinearLayout.LayoutParams(dp(84), -2));
+        h.addView(pill("رجوع", card(), fg(), v -> showHome()), new LinearLayout.LayoutParams(dp(84), -2));
 
         TextView hint = text("اضغط مطولاً على آية: علامة، نسخ، مشاركة، تفسير", 13, muted());
         hint.setGravity(Gravity.CENTER);
@@ -397,7 +596,7 @@ public class MainActivity extends Activity {
         final ArrayAdapter<String> items = adapter(rows, size);
         list.setAdapter(items);
 
-        final TextView testButton = pill(test ? "إظهار الكل" : "وضع التسميع", GOLD, Color.BLACK, null);
+        final TextView testButton = pill(test ? "إظهار الكل" : "وضع التسميع", card(), fg(), null);
         testButton.setOnClickListener(v -> {
             hidden[0] = !hidden[0];
             testButton.setText(hidden[0] ? "إظهار الكل" : "وضع التسميع");
@@ -439,7 +638,7 @@ public class MainActivity extends Activity {
             return true;
         });
 
-        root.addView(pill("استماع للسورة", GREEN, Color.WHITE, v -> showPlayer(sura)), margins(-1, -2, 0));
+        root.addView(pill("استماع للسورة", main(), on(), v -> showPlayer(sura)), margins(-1, -2, 0));
     }
 
     private TextView circle(String label, int size, int back, int color, View.OnClickListener l) {
@@ -449,7 +648,7 @@ public class MainActivity extends Activity {
         GradientDrawable d = new GradientDrawable();
         d.setShape(GradientDrawable.OVAL);
         d.setColor(back);
-        d.setStroke(dp(1), GREEN);
+        d.setStroke(dp(1), main());
         t.setBackground(d);
         t.setOnClickListener(l);
         return t;
@@ -474,13 +673,10 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        GradientDrawable soft = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] { card(), night ? Color.rgb(24, 52, 44) : Color.rgb(226, 236, 222) });
-        soft.setCornerRadius(dp(28));
-        box.setBackground(soft);
+        box.setBackground(round(card(), 28));
         root.addView(box, margins(-1, 0, 1));
 
-        TextView name = circle(NAMES[sura - 1], 150, night ? Color.rgb(16, 22, 20) : Color.WHITE, GREEN, null);
+        TextView name = circle(NAMES[sura - 1], 150, on(), main(), null);
         name.setTextSize(30);
         box.addView(name, square(150));
         TextView reader = text("مشاري راشد العفاسي", 20, fg());
@@ -501,6 +697,8 @@ public class MainActivity extends Activity {
         box.addView(times, margins(-1, -2, 0));
 
         seek = new SeekBar(this);
+        seek.setProgressTintList(ColorStateList.valueOf(main()));
+        seek.setThumbTintList(ColorStateList.valueOf(main()));
         box.addView(seek, margins(-1, -2, 0));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int value, boolean fromUser) {
@@ -510,13 +708,13 @@ public class MainActivity extends Activity {
             public void onStopTrackingTouch(SeekBar s) {}
         });
 
-        box.addView(pill("المتابعة في المصحف", card(), GREEN, v -> showSura(sura, 1)), margins(-1, -2, 0));
+        box.addView(pill("المتابعة في المصحف", card(), main(), v -> showSura(sura, 1)), margins(-1, -2, 0));
 
         LinearLayout buttons = row();
         buttons.setGravity(Gravity.CENTER);
-        TextView prev = circle("السابقة", 64, card(), GREEN, v -> playSura(sura - 1));
-        play = circle("تشغيل", 88, GREEN, Color.WHITE, v -> toggleAudio(sura, play));
-        TextView next = circle("التالية", 64, card(), GREEN, v -> playSura(sura + 1));
+        TextView prev = circle("السابقة", 64, card(), main(), v -> playSura(sura - 1));
+        play = circle("تشغيل", 88, main(), on(), v -> toggleAudio(sura, play));
+        TextView next = circle("التالية", 64, card(), main(), v -> playSura(sura + 1));
         prev.setVisibility(sura > 1 ? View.VISIBLE : View.INVISIBLE);
         next.setVisibility(sura < 114 ? View.VISIBLE : View.INVISIBLE);
         buttons.addView(prev, square(64));
@@ -562,8 +760,9 @@ public class MainActivity extends Activity {
         final TextView status = text("الإذاعة تحتاج إنترنت. اختر إذاعة.", 15, fg());
         status.setGravity(Gravity.CENTER);
         root.addView(status);
+        radioView = status;
         LinearLayout controls = row();
-        controls.addView(pill("إيقاف", GREEN, Color.WHITE, v -> {
+        controls.addView(pill("إيقاف", main(), on(), v -> {
             stopAudio();
             status.setText("متوقف");
         }), margins(0, -2, 1));
@@ -577,14 +776,16 @@ public class MainActivity extends Activity {
         final Runnable fill = () -> {
             names.clear();
             urls.clear();
-            names.add("إذاعة القرآن الكريم من القاهرة");
-            urls.add(CAIRO_RADIO);
+            for (String[] station : MAIN_RADIOS) { // الأربع الرئيسية أولاً
+                names.add(station[0]);
+                urls.add(station[1]);
+            }
             try {
                 JSONArray radios = new JSONObject(prefs.getString("radios", "{}")).getJSONArray("radios");
                 for (int i = 0; i < radios.length(); i++) {
                     JSONObject r = radios.getJSONObject(i);
                     String url = r.getString("url");
-                    if (!url.startsWith("http")) continue;
+                    if (!url.startsWith("http") || urls.contains(url)) continue;
                     names.add(r.getString("name").trim());
                     urls.add(url);
                 }
@@ -594,7 +795,7 @@ public class MainActivity extends Activity {
             items.notifyDataSetChanged();
         };
         fill.run();
-        list.setOnItemClickListener((p, v, pos, ignored) -> playRadio(names.get(pos), urls.get(pos), status));
+        list.setOnItemClickListener((p, v, pos, ignored) -> playRadio(names.get(pos), urls.get(pos)));
 
         new Thread(() -> {
             final String json = fetch(RADIOS_API);
@@ -603,7 +804,7 @@ public class MainActivity extends Activity {
                 if (json != null) {
                     prefs.edit().putString("radios", json).apply();
                     fill.run();
-                } else if (names.size() == 1) toast("تعذر تحميل قائمة الإذاعات");
+                } else if (names.size() == MAIN_RADIOS.length) toast("تعذر تحميل قائمة الإذاعات");
             });
         }).start();
     }
@@ -626,14 +827,20 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void playRadio(String name, String url, TextView status) {
+    private void radioStatus(String state) {
+        radioState = state;
+        if (radioView != null) radioView.setText(state);
+    }
+
+    private void playRadio(String name, String url) {
         stopAudio();
-        final int request = radioRequest, id = screenId;
-        status.setText("جاري الاتصال: " + name);
+        radioName = name;
+        final int request = radioRequest;
+        radioStatus("جاري الاتصال: " + name);
         new Thread(() -> {
             final String target = resolve(url);
             runOnUiThread(() -> {
-                if (request == radioRequest && id == screenId) startStream(name, target, status);
+                if (request == radioRequest) startStream(name, target);
             });
         }).start();
     }
@@ -659,22 +866,23 @@ public class MainActivity extends Activity {
         return current;
     }
 
-    private void startStream(String name, String url, TextView status) {
+    private void startStream(String name, String url) {
         try {
             player = new MediaPlayer();
             player.setDataSource(url);
             player.setOnPreparedListener(m -> {
                 m.start();
-                status.setText("يعمل الآن: " + name);
+                radioStatus("يعمل الآن: " + name);
             });
             player.setOnErrorListener((m, what, extra) -> {
-                status.setText("تعذر تشغيل الإذاعة (" + what + "/" + extra + ")");
+                stopAudio();
+                radioStatus("تعذر تشغيل الإذاعة (" + what + "/" + extra + ")");
                 return true;
             });
             player.prepareAsync();
         } catch (IOException e) {
             stopAudio();
-            status.setText("تعذر تشغيل الإذاعة");
+            radioStatus("تعذر تشغيل الإذاعة");
         }
     }
 
@@ -698,7 +906,7 @@ public class MainActivity extends Activity {
         inSura = true;
         LinearLayout root = screen();
         LinearLayout h = header(root, title);
-        h.addView(pill("رجوع", GOLD, Color.BLACK, v -> showHome()), new LinearLayout.LayoutParams(dp(84), -2));
+        h.addView(pill("رجوع", card(), fg(), v -> showHome()), new LinearLayout.LayoutParams(dp(84), -2));
         return root;
     }
 
@@ -708,8 +916,12 @@ public class MainActivity extends Activity {
         return "إشعار الأذكار: " + (hours == 1 ? "كل ساعة" : "كل " + hours + " ساعات");
     }
 
+    private void solid(LinearLayout line, String label, View.OnClickListener l) {
+        line.addView(pill(label, main(), on(), l), margins(0, -2, 1));
+    }
+
     private void tile(LinearLayout line, String label, View.OnClickListener l) {
-        line.addView(pill(label, GOLD, Color.BLACK, l), margins(0, -2, 1));
+        line.addView(pill(label, card(), fg(), l), margins(0, -2, 1));
     }
 
     private void savePlace(int sura, int aya) {
@@ -821,12 +1033,18 @@ public class MainActivity extends Activity {
     private void chooseCity(Runnable after) {
         new AlertDialog.Builder(this).setItems(CITIES, (d, which) -> {
             prefs.edit().putInt("city", which).apply();
+            Adhan.schedule(this);
             after.run();
         }).show();
     }
 
     private void showPrayer() {
-        LinearLayout root = page("مواقيت الصلاة");
+        LinearLayout outer = page("مواقيت الصلاة");
+        ScrollView scroll = new ScrollView(this);
+        outer.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(root);
         root.addView(pill("المدينة: " + CITIES[city()] + " (تغيير)", card(), fg(),
                 v -> chooseCity(this::showPrayer)), margins(-1, -2, 0));
         Calendar now = Calendar.getInstance();
@@ -842,8 +1060,224 @@ public class MainActivity extends Activity {
             line.setBackground(round(card(), 14));
             root.addView(line, margins(-1, -2, 0));
         }
-        root.addView(big("اتجاه القبلة", GREEN, Color.WHITE, v -> showQibla()), margins(-1, -2, 0));
+        root.addView(big("اتجاه القبلة", main(), on(), v -> showQibla()), margins(-1, -2, 0));
+        boolean adhan = prefs.getBoolean("adhan", false);
+        root.addView(pill(adhan ? "الأذان بالصوت: شغال" : "الأذان بالصوت: متوقف",
+                adhan ? main() : card(), adhan ? on() : fg(), v -> toggleAdhan()), margins(-1, -2, 0));
+        LinearLayout test = row();
+        tile(test, "تجربة الأذان", v -> testAdhan());
+        tile(test, "إيقاف", v -> stopAudio());
+        root.addView(test);
         root.addView(text("طريقة الهيئة المصرية للمساحة. راجعها مع أذان منطقتك.", 13, muted()));
+    }
+
+    private void toggleAdhan() {
+        boolean on = !prefs.getBoolean("adhan", false);
+        prefs.edit().putBoolean("adhan", on).apply();
+        if (on && Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[] { "android.permission.POST_NOTIFICATIONS" }, 1);
+        Adhan.schedule(this);
+        showPrayer();
+        // أندرويد 12 وما بعده يحتاج موافقة حتى يأتي التنبيه في موعده بالضبط
+        if (on && Build.VERSION.SDK_INT >= 31
+                && !((AlarmManager) getSystemService(ALARM_SERVICE)).canScheduleExactAlarms())
+            new AlertDialog.Builder(this)
+                    .setMessage("اسمح بالمنبهات الدقيقة حتى يؤذن في الموعد بالضبط.")
+                    .setPositiveButton("فتح الإعدادات", (d, w) -> startActivity(new Intent(
+                            Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                            Uri.parse("package:" + getPackageName()))))
+                    .setNegativeButton("لاحقاً", null).show();
+    }
+
+    private void testAdhan() {
+        stopAudio();
+        int sound = getResources().getIdentifier("adhan", "raw", getPackageName());
+        if (sound != 0) player = MediaPlayer.create(this, sound);
+        if (player != null) player.start(); else toast("ملف الأذان غير موجود في هذه النسخة");
+    }
+
+    // مكتبة القرّاء من mp3quran.net
+    private void showReciters() {
+        stopAudio();
+        LinearLayout root = page("مكتبة القرّاء");
+        final int id = screenId;
+        EditText search = new EditText(this);
+        search.setHint("ابحث باسم القارئ");
+        search.setTextColor(fg());
+        search.setHintTextColor(muted());
+        search.setSingleLine(true);
+        search.setPadding(dp(20), dp(12), dp(20), dp(12));
+        search.setBackground(round(card(), 24));
+        root.addView(search, margins(-1, -2, 0));
+        final ListView list = list(root);
+        final List<String> names = new ArrayList<>(), folders = new ArrayList<>(),
+                servers = new ArrayList<>(), suras = new ArrayList<>();
+        final List<Integer> shown = new ArrayList<>();
+        final Runnable filter = () -> {
+            String q = normalize(search.getText().toString());
+            shown.clear();
+            List<String> rows = new ArrayList<>();
+            for (int i = 0; i < names.size(); i++)
+                if (normalize(names.get(i)).contains(q)) {
+                    shown.add(i);
+                    boolean saved = Library.file(this, folders.get(i)).exists();
+                    rows.add(names.get(i) + (saved ? "\nفيه تلاوات منزّلة" : ""));
+                }
+            list.setAdapter(adapter(rows, 18));
+        };
+        final Runnable fill = () -> {
+            names.clear(); folders.clear(); servers.clear(); suras.clear();
+            try {
+                JSONArray readers = new JSONObject(prefs.getString("reciters", "{}")).getJSONArray("reciters");
+                for (int i = 0; i < readers.length(); i++) {
+                    JSONObject r = readers.getJSONObject(i);
+                    JSONArray m = r.getJSONArray("moshaf");
+                    for (int k = 0; k < m.length(); k++) {
+                        JSONObject one = m.getJSONObject(k);
+                        names.add(r.getString("name") + " - " + one.getString("name"));
+                        folders.add("reciters/" + r.getInt("id") + "-" + one.getInt("id"));
+                        servers.add(one.getString("server"));
+                        suras.add(one.getString("surah_list"));
+                    }
+                }
+            } catch (JSONException e) {
+                // لا توجد قائمة محفوظة بعد
+            }
+            filter.run();
+        };
+        fill.run();
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            public void afterTextChanged(Editable e) { filter.run(); }
+        });
+        list.setOnItemClickListener((p, v, pos, ignored) -> {
+            int i = shown.get(pos);
+            showReciter(names.get(i), folders.get(i), servers.get(i), suras.get(i));
+        });
+        new Thread(() -> {
+            final String json = fetch(RECITERS_API);
+            runOnUiThread(() -> {
+                if (id != screenId) return;
+                if (json != null) {
+                    prefs.edit().putString("reciters", json).apply();
+                    fill.run();
+                } else if (names.isEmpty()) toast("أول مرة تحتاج إنترنت لتحميل قائمة القرّاء");
+            });
+        }).start();
+    }
+
+    private void showReciter(String name, String folder, String server, String surahList) {
+        stopAudio();
+        LinearLayout root = page(name);
+        final int id = screenId;
+        final List<String> files = new ArrayList<>(), urls = new ArrayList<>(), labels = new ArrayList<>();
+        for (String part : surahList.split(",")) {
+            int n;
+            try { n = Integer.parseInt(part.trim()); } catch (NumberFormatException e) { continue; }
+            if (n < 1 || n > 114) continue;
+            String mp3 = String.format(Locale.US, "%03d.mp3", n);
+            files.add(folder + "/" + mp3);
+            urls.add(server + (server.endsWith("/") ? "" : "/") + mp3);
+            labels.add("سورة " + NAMES[n - 1]);
+        }
+        final TextView status = text("اضغط على سورة للاستماع", 14, fg());
+        status.setGravity(Gravity.CENTER);
+        final TextView count = text("", 14, fg());
+        count.setGravity(Gravity.CENTER);
+        root.addView(count);
+        root.addView(status);
+        LinearLayout first = row();
+        tile(first, "معاينة", v -> { if (!files.isEmpty()) playQueue(files, urls, labels, 0, status, false); });
+        tile(first, "إيقاف", v -> { stopAudio(); status.setText("متوقف"); });
+        root.addView(first);
+        LinearLayout second = row();
+        tile(second, "تنزيل المصحف كاملاً", v -> new AlertDialog.Builder(this)
+                .setMessage("سيتم تنزيل " + files.size() + " سورة. الحجم كبير وقد يتجاوز 1 جيجا، ويفضل الواي فاي.")
+                .setPositiveButton("تنزيل", (d, w) -> Library.download(this, files, urls))
+                .setNegativeButton("إلغاء", null).show());
+        tile(second, "حذف التلاوة", v -> new AlertDialog.Builder(this)
+                .setMessage("حذف كل ما تم تنزيله لهذا القارئ؟")
+                .setPositiveButton("حذف", (d, w) -> {
+                    stopAudio();
+                    Library.delete(this, files);
+                    Library.file(this, folder).delete();
+                })
+                .setNegativeButton("إلغاء", null).show());
+        root.addView(second);
+        ListView list = list(root);
+        list.setAdapter(adapter(labels, 18));
+        list.setOnItemClickListener((p, v, pos, x) -> playQueue(files, urls, labels, pos, status, true));
+        final Runnable progress = new Runnable() {
+            @Override public void run() {
+                if (id != screenId) return;
+                count.setText("المنزّل: " + Library.ready(MainActivity.this, files).size() + " من " + files.size());
+                handler.postDelayed(this, 2000);
+            }
+        };
+        progress.run();
+    }
+
+    // يشغل الملف المنزّل إن وجد، وإلا من الإنترنت، ثم ينتقل للتالي
+    private void playQueue(List<String> files, List<String> urls, List<String> labels, int at,
+            TextView status, boolean goOn) {
+        stopAudio();
+        boolean bundled = urls.get(at) == null;
+        boolean local = bundled || Library.ready(this, Collections.singletonList(files.get(at))).size() == 1;
+        status.setText("جاري التشغيل: " + labels.get(at));
+        try {
+            player = new MediaPlayer();
+            if (bundled) {
+                try (android.content.res.AssetFileDescriptor f = getAssets().openFd(files.get(at))) {
+                    player.setDataSource(f.getFileDescriptor(), f.getStartOffset(), f.getLength());
+                }
+            } else {
+                player.setDataSource(local ? Library.file(this, files.get(at)).getAbsolutePath() : urls.get(at));
+            }
+            player.setOnPreparedListener(m -> {
+                m.start();
+                status.setText(labels.get(at) + (local ? " (بدون إنترنت)" : " (من الإنترنت)"));
+            });
+            player.setOnCompletionListener(m -> {
+                if (goOn && at + 1 < files.size()) playQueue(files, urls, labels, at + 1, status, true);
+                else status.setText("انتهى التشغيل");
+            });
+            player.setOnErrorListener((m, what, extra) -> {
+                stopAudio();
+                status.setText("تعذر التشغيل. تأكد من الإنترنت.");
+                return true;
+            });
+            player.prepareAsync();
+        } catch (IOException e) {
+            stopAudio();
+            status.setText("تعذر التشغيل");
+        }
+    }
+
+    private void showAudioAzkar() {
+        stopAudio();
+        LinearLayout root = page("الأذكار بالصوت");
+        final List<String> files = new ArrayList<>(), urls = new ArrayList<>(),
+                labels = new ArrayList<>(), rows = new ArrayList<>();
+        for (String line : lines("azkar_audio.txt")) {
+            String[] p = line.split("\\|", 3);
+            if (p.length < 3) continue;
+            files.add("adhkar/" + p[0] + ".ogg");
+            urls.add(null); // مدمج داخل التطبيق
+            labels.add("الذكر " + (labels.size() + 1));
+            rows.add(p[2] + "\nالتكرار: " + p[1]);
+        }
+        final TextView status = text("بدون إنترنت، بصيغة الصباح. الأذكار بصوت آلي (ClArTTS، CC BY 4.0) والآيات بصوت العفاسي.", 13, fg());
+        status.setGravity(Gravity.CENTER);
+        root.addView(status);
+        LinearLayout controls = row();
+        tile(controls, "تشغيل الكل", v -> { if (!files.isEmpty()) playQueue(files, urls, labels, 0, status, true); });
+        tile(controls, "إيقاف", v -> { stopAudio(); status.setText("متوقف"); });
+        root.addView(controls);
+        ListView list = list(root);
+        list.setAdapter(adapter(rows, 20));
+        list.setOnItemClickListener((p, v, pos, x) -> playQueue(files, urls, labels, pos, status, true));
     }
 
     private void showQibla() {
@@ -857,6 +1291,7 @@ public class MainActivity extends Activity {
         // سهم طويل وكبير داخل دائرة
         final ImageView arrow = new ImageView(this);
         arrow.setImageResource(R.drawable.needle);
+        arrow.setColorFilter(main());
         root.addView(arrow, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(text("القبلة على " + Math.round(target) + " درجة من الشمال", 16, muted()));
 
@@ -887,7 +1322,7 @@ public class MainActivity extends Activity {
 
     private void showDhikr() {
         LinearLayout root = page("الأذكار والتسبيح");
-        final TextView remind = pill(remindLabel(), GOLD, Color.BLACK, null);
+        final TextView remind = pill(remindLabel(), card(), fg(), null);
         remind.setOnClickListener(v -> {
             int hours = prefs.getInt("remind", 0);
             hours = hours == 0 ? 1 : hours == 1 ? 3 : hours == 3 ? 6 : 0;
@@ -899,6 +1334,7 @@ public class MainActivity extends Activity {
             remind.setText(remindLabel());
         });
         root.addView(remind, margins(-1, -2, 0));
+        root.addView(pill("أذكار الصباح والمساء بالصوت", main(), on(), v -> showAudioAzkar()), margins(-1, -2, 0));
         LinearLayout times = row();
         tile(times, "أذكار الصباح", v -> showAzkar("صباح"));
         tile(times, "أذكار المساء", v -> showAzkar("مساء"));
@@ -962,7 +1398,7 @@ public class MainActivity extends Activity {
             input.setTextColor(fg());
             input.setHintTextColor(muted());
             root.addView(input, margins(-1, -2, 0));
-            root.addView(pill("ابدأ الختمة", GREEN, Color.WHITE, v -> {
+            root.addView(pill("ابدأ الختمة", main(), on(), v -> {
                 String value = input.getText().toString();
                 int n = 30;
                 if (value.length() > 0) n = value.length() > 4 ? 0 : Integer.parseInt(value);
@@ -976,6 +1412,7 @@ public class MainActivity extends Activity {
 
         root.addView(text("أنجزت " + (done * 100 / all.size()) + "٪ من المصحف", 22, fg()));
         ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setProgressTintList(ColorStateList.valueOf(main()));
         bar.setMax(all.size());
         bar.setProgress(done);
         root.addView(bar, margins(-1, -2, 0));
@@ -987,9 +1424,9 @@ public class MainActivity extends Activity {
             int amount = (int) ((all.size() - done + left - 1) / left);
             final int end = Math.min(all.size(), done + amount);
             root.addView(text("ورد النهارده\nمن " + place(done) + "\nإلى " + place(end - 1), 20, fg()));
-            root.addView(pill("اقرأ الورد", GREEN, Color.WHITE,
+            root.addView(pill("اقرأ الورد", main(), on(),
                     v -> showSura(all.get(done).sura, all.get(done).num)), margins(-1, -2, 0));
-            root.addView(pill("خلصت ورد النهارده", GOLD, Color.BLACK, v -> {
+            root.addView(pill("خلصت ورد النهارده", card(), fg(), v -> {
                 prefs.edit().putInt("khDone", end).putLong("khLast", today()).apply();
                 showKhatma();
             }), margins(-1, -2, 0));
@@ -1042,6 +1479,7 @@ public class MainActivity extends Activity {
     private void stopAudio() {
         handler.removeCallbacks(tick);
         playingSura = 0;
+        radioName = null;
         radioRequest++;
         if (player != null) { player.release(); player = null; }
     }
